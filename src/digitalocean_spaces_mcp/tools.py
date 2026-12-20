@@ -1,4 +1,4 @@
-"""The 10 spaces_* MCP tools (SOP §2 — capabilities, not endpoint mirrors).
+"""The 11 spaces_* MCP tools (SOP §2 — capabilities, not endpoint mirrors).
 
 Every tool: reads credentials from the request's ContextVar (never a
 parameter a caller could spoof across tenants), builds a fresh S3 client,
@@ -10,6 +10,7 @@ raise; FastMCP registration happens in server.py via register(mcp).
 from __future__ import annotations
 
 import base64
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
@@ -368,6 +369,45 @@ def register(mcp) -> None:
                 raise SpacesError("upstream_error", str(exc)) from exc
             expires_at = (datetime.now(timezone.utc) + timedelta(seconds=expires_in_seconds)).isoformat()
             return dumps({"url": url, "expires_at": expires_at})
+
+        return await _run(run)
+
+    @mcp.tool(
+        description="Read the region of one bucket already visible in the current account.",
+        annotations=ToolAnnotations(
+            readOnlyHint=True, destructiveHint=False, idempotentHint=True
+        ),
+        meta={
+            "category": "buckets",
+            "tags": ["spaces", "region"],
+            "requiresExplicitGrant": False,
+        },
+    )
+    async def spaces_get_bucket_location(name: str) -> str:
+        async def run() -> str:
+            creds = _require_credentials()
+            if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", name):
+                raise SpacesError("invalid_argument", "Invalid bucket name")
+            if not re.fullmatch(r"[a-z]{2,8}[0-9]{1,2}", creds.region):
+                raise SpacesError("invalid_argument", "Invalid region")
+            client = build_s3_client(creds)
+            try:
+                visible = await call_with_retry(client.list_buckets)
+                if not any(row.get("Name") == name for row in visible["Buckets"]):
+                    raise SpacesError("not_found", "Bucket not visible")
+                result = await call_with_retry(client.get_bucket_location, Bucket=name)
+                region = result["LocationConstraint"]
+                if not isinstance(region, str) or not re.fullmatch(
+                    r"[a-z]{2,8}[0-9]{1,2}", region
+                ):
+                    raise ValueError
+                return dumps({"name": name, "region": region})
+            except SpacesError as exc:
+                raise SpacesError(exc.code, "Bucket location lookup failed") from None
+            except (ValueError, TypeError, AttributeError, KeyError):
+                raise SpacesError(
+                    "upstream_error", "Unexpected bucket location"
+                ) from None
 
         return await _run(run)
 

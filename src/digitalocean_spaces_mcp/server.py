@@ -1,6 +1,6 @@
 """FastMCP app factory.
 
-Wires together: the stateless FastMCP server (SOP §1.3), the 10 spaces_*
+Wires together: the stateless FastMCP server (SOP §1.3), the 11 spaces_*
 tools, a local-only /health probe (SOP §1.1), and the credentials middleware
 (middleware.py) — mounted so the MCP session manager's lifespan runs on the
 *outer* Starlette app (Mount() alone does not propagate a sub-app's lifespan;
@@ -21,7 +21,7 @@ from .middleware import CredentialsMiddleware
 
 INSTRUCTIONS = (
     "DigitalOcean Spaces is S3-compatible object storage: buckets contain objects "
-    "(files) addressed by key. Use spaces_list_buckets / spaces_create_bucket / "
+    "(files) addressed by key. Use spaces_list_buckets / spaces_get_bucket_location / spaces_create_bucket / "
     "spaces_delete_bucket to manage buckets, spaces_list_objects to browse a bucket "
     "(supports prefix filtering and pagination), spaces_get_object / "
     "spaces_get_object_metadata to read small objects or just their metadata, "

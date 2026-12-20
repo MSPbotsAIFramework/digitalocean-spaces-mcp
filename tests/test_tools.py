@@ -16,6 +16,7 @@ from digitalocean_spaces_mcp.settings import settings
 from tests.conftest import call_tool
 
 EXPECTED_TOOL_NAMES = {
+    "spaces_get_bucket_location",
     "spaces_list_buckets",
     "spaces_create_bucket",
     "spaces_delete_bucket",
@@ -370,3 +371,16 @@ async def test_create_presigned_url_honors_call_level_region(mcp, creds):
 
     assert "ams3.digitaloceanspaces.com" in result["url"]
     assert "nyc3.digitaloceanspaces.com" not in result["url"]
+
+async def test_scoped_bucket_location(mcp,creds,fake_client):
+    tool="spaces_get_bucket_location"
+    fake_client.list_buckets.return_value={"Buckets":[{"Name":"existing"}]}
+    fake_client.get_bucket_location.return_value={"LocationConstraint":"nyc3","private":"hidden"}
+    assert await call_tool(mcp,tool,creds,name="existing")=={"name":"existing","region":"nyc3"}
+    fake_client.get_bucket_location.assert_called_once_with(Bucket="existing")
+    fake_client.get_bucket_location.reset_mock()
+    for invalid in ["other","../outside","bucket.example"]:
+        assert "error" in await call_tool(mcp,tool,creds,name=invalid)
+    fake_client.get_bucket_location.assert_not_called()
+    fake_client.get_bucket_location.side_effect=_client_error("AccessDenied","hidden",403)
+    assert "hidden" not in str(await call_tool(mcp,tool,creds,name="existing"))
