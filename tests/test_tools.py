@@ -16,6 +16,7 @@ from digitalocean_spaces_mcp.settings import settings
 from tests.conftest import call_tool
 
 EXPECTED_TOOL_NAMES = {
+    "spaces_check_bucket_access",
     "spaces_get_bucket_location",
     "spaces_list_buckets",
     "spaces_create_bucket",
@@ -384,3 +385,38 @@ async def test_scoped_bucket_location(mcp,creds,fake_client):
     fake_client.get_bucket_location.assert_not_called()
     fake_client.get_bucket_location.side_effect=_client_error("AccessDenied","hidden",403)
     assert "hidden" not in str(await call_tool(mcp,tool,creds,name="existing"))
+
+
+async def test_confirm_listed_bucket_only(mcp, creds, fake_client):
+    name = "spaces_check_bucket_access"
+    fake_client.list_buckets.return_value = {"Buckets": [{"Name": "known"}]}
+    fake_client.head_bucket.return_value = {"ResponseMetadata": {"HTTPStatusCode": 200}, "extra": "hidden"}
+    for unknown in ("other", "../known", "known.test"):
+        assert "error" in await call_tool(mcp, name, creds, name=unknown)
+    fake_client.head_bucket.assert_not_called()
+    assert await call_tool(mcp, name, creds, name="known") == {"name": "known", "bucket_access_confirmed": True}
+    fake_client.head_bucket.assert_called_once_with(Bucket="known")
+    for value in (True, "200", 404, 301):
+        fake_client.head_bucket.return_value = {"ResponseMetadata": {"HTTPStatusCode": value}}
+        assert "error" in await call_tool(mcp, name, creds, name="known")
+    for status, code in ((403, "AccessDenied"), (404, "NoSuchBucket")):
+        fake_client.head_bucket.side_effect = _client_error(code, "private", status)
+        result = await call_tool(mcp, name, creds, name="known")
+        assert result["error"]["code"] == ("unauthorized" if status == 403 else "upstream_error")
+        assert "private" not in str(result)
+
+
+async def test_bucket_filters(mcp, creds, fake_client):
+    when = datetime.fromisoformat("2026-01-02T01:00:00+03:00")
+    fake_client.list_buckets.return_value = {"Buckets": [
+        {"Name": name, "CreationDate": when} for name in ("alpha", "beta")
+    ]}
+    tool = "spaces_list_buckets"
+    for bad in ({"created_from": "bad"}, {"name_prefix": "a/"},
+                {"created_from": "2026-01-02", "created_through": "2026-01-01"}):
+        assert "error" in await call_tool(mcp, tool, creds, **bad)
+    fake_client.list_buckets.assert_not_called()
+    result = await call_tool(mcp, tool, creds, name_prefix="al", created_from="2026-01-01",
+                             created_through="2026-01-01")
+    assert [r["name"] for r in result] == ["alpha"]
+    fake_client.list_buckets.assert_called_once_with()

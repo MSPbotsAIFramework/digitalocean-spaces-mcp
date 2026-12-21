@@ -1,4 +1,4 @@
-"""The 11 spaces_* MCP tools (SOP §2 — capabilities, not endpoint mirrors).
+"""The 12 spaces_* MCP tools (SOP §2 — capabilities, not endpoint mirrors).
 
 Every tool: reads credentials from the request's ContextVar (never a
 parameter a caller could spoof across tenants), builds a fresh S3 client,
@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import base64
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 
 from mcp.types import ToolAnnotations
@@ -54,11 +54,42 @@ async def _run(coro_result_builder):
 
 def register(mcp) -> None:
     @mcp.tool(
-        description="List every Spaces bucket owned by the account (name, region, creation date).",
+        description=(
+            "List owned Spaces buckets with optional name prefix and inclusive UTC creation dates.\n"
+            "Use YYYY-MM-DD. Filters apply locally to the original list."
+        ),
         annotations=ToolAnnotations(readOnlyHint=True),
     )
-    async def spaces_list_buckets() -> str:
+    async def spaces_list_buckets(
+        name_prefix: str | None = None,
+        created_from: str | None = None,
+        created_through: str | None = None,
+    ) -> str:
         async def run() -> str:
+            try:
+                low = date.fromisoformat(created_from) if created_from is not None else None
+                high = date.fromisoformat(created_through) if created_through is not None else None
+                if (low and low.isoformat() != created_from) or (high and high.isoformat() != created_through):
+                    raise ValueError
+                if low and high and low > high:
+                    raise ValueError
+            except ValueError:
+                raise SpacesError("invalid_argument", "Expected ordered YYYY-MM-DD dates") from None
+            if name_prefix is not None and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", name_prefix):
+                raise SpacesError("invalid_argument", "Invalid name prefix")
+
+            def matches(row):
+                if name_prefix and not row["Name"].startswith(name_prefix):
+                    return False
+                if low or high:
+                    value = row.get("CreationDate")
+                    if not isinstance(value, datetime) or value.tzinfo is None:
+                        raise SpacesError("upstream_error", "Unexpected bucket creation date")
+                    day = value.astimezone(timezone.utc).date()
+                    if (low and day < low) or (high and day > high):
+                        return False
+                return True
+
             creds = _require_credentials()
             client = build_s3_client(creds)
             resp = await call_with_retry(client.list_buckets)
@@ -71,7 +102,7 @@ def register(mcp) -> None:
                     "region": b.get("Region", creds.region),
                     "created": b["CreationDate"].isoformat(),
                 }
-                for b in resp.get("Buckets", [])
+                for b in resp.get("Buckets", []) if matches(b)
             ]
             return dumps(buckets)
 
@@ -408,6 +439,42 @@ def register(mcp) -> None:
                 raise SpacesError(
                     "upstream_error", "Unexpected bucket location"
                 ) from None
+
+        return await _run(run)
+
+    @mcp.tool(
+        description=(
+            "Confirm current access to one bucket visible in this account using HeadBucket.\n"
+            "Success confirms bucket-level access only. Failure does not establish nonexistence."
+        ),
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True),
+        meta={"category": "buckets", "tags": ["spaces", "status"], "requiresExplicitGrant": False},
+    )
+    async def spaces_check_bucket_access(name: str) -> str:
+        async def run() -> str:
+            creds = _require_credentials()
+            if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", name):
+                raise SpacesError("invalid_argument", "Invalid bucket name")
+            if not re.fullmatch(r"[a-z]{2,8}[0-9]{1,2}", creds.region):
+                raise SpacesError("invalid_argument", "Invalid region")
+            try:
+                client = build_s3_client(creds)
+                visible = await call_with_retry(client.list_buckets)
+                rows = visible["Buckets"]
+                if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+                    raise ValueError
+                if not any(row.get("Name") == name for row in rows):
+                    raise SpacesError("unauthorized", "Access not confirmed")
+                response = await call_with_retry(client.head_bucket, Bucket=name)
+                status = response["ResponseMetadata"]["HTTPStatusCode"]
+                if type(status) is not int or status != 200:
+                    raise ValueError
+                return dumps({"name": name, "bucket_access_confirmed": True})
+            except SpacesError as exc:
+                code = "upstream_error" if exc.code == "not_found" else exc.code
+                raise SpacesError(code, "Bucket access could not be confirmed") from None
+            except Exception:
+                raise SpacesError("upstream_error", "Bucket access could not be confirmed") from None
 
         return await _run(run)
 
