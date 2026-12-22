@@ -81,7 +81,7 @@ class GeneratedClient:
     ):
         if not path.startswith("/"):
             raise GeneratedApiError(400, "Invalid path")
-        call_headers = {**(headers or {}), "Authorization": f"Bearer {self._token}"}
+        call_headers = {"Accept": "application/json", **(headers or {}), "Authorization": f"Bearer {self._token}"}
         if content is not None and content_type:
             call_headers["Content-Type"] = content_type
         files = {str(k): (None, v if isinstance(v, str) else json.dumps(v)) for k, v in multipart_body.items()} if multipart_body else None
