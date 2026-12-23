@@ -18,6 +18,9 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 ACCESS_KEY_HEADER = "X-DigitalOcean-Spaces-Access-Key"
 SECRET_KEY_HEADER = "X-DigitalOcean-Spaces-Secret-Key"
 REGION_HEADER = "X-DigitalOcean-Spaces-Region"
+# Optional: a DigitalOcean API v2 token (Bearer) for the spec-generated control-plane tools (CDN endpoints,
+# Spaces access keys). Not required; the S3 tools never use it.
+API_TOKEN_HEADER = "X-DigitalOcean-Api-Key"
 
 _REQUIRED_HEADERS = (ACCESS_KEY_HEADER, SECRET_KEY_HEADER, REGION_HEADER)
 
@@ -27,6 +30,7 @@ class SpacesCredentials:
     access_key: str
     secret_key: str
     region: str
+    api_token: str | None = None
 
 
 _credentials_var: contextvars.ContextVar[SpacesCredentials | None] = contextvars.ContextVar(
@@ -75,6 +79,7 @@ class CredentialsMiddleware:
             access_key=request.headers[ACCESS_KEY_HEADER],
             secret_key=request.headers[SECRET_KEY_HEADER],
             region=request.headers[REGION_HEADER],
+            api_token=request.headers.get(API_TOKEN_HEADER) or None,
         )
         token = _credentials_var.set(creds)
         try:
@@ -91,6 +96,7 @@ __all__ = [
     "ACCESS_KEY_HEADER",
     "SECRET_KEY_HEADER",
     "REGION_HEADER",
+    "API_TOKEN_HEADER",
     "SpacesCredentials",
     "CredentialsMiddleware",
     "current_credentials",
