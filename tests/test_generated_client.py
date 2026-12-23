@@ -37,7 +37,7 @@ def test_bearer_header_query_and_json_body():
     assert seen[0].url.host == "api.digitalocean.com" and seen[0].url.params["a"] == "1" and "b" not in seen[0].url.params
 
 
-def test_write_5xx_not_retried_but_429_is():
+def test_changes_are_sent_once():
     calls = []
 
     def h500(req):
@@ -59,9 +59,49 @@ def test_write_5xx_not_retried_but_429_is():
 
     def h429(req):
         n.append(1)
-        return httpx.Response(429 if len(n) == 1 else 200, headers={"Retry-After": "1"} if len(n) == 1 else {}, json={"v": 1})
+        return httpx.Response(429, headers={"Retry-After": "1"}, json={"message": "slow"})
 
-    assert _run(_client(h429).request("PUT", "/v2/x", json_body={})) == {"v": 1} and len(n) == 2
+    with pytest.raises(GeneratedApiError) as e:
+        _run(_client(h429).request("PUT", "/v2/x", json_body={}))
+    assert e.value.status_code == 429 and len(n) == 1
+    n.clear()
+    with pytest.raises(GeneratedApiError):
+        _run(_client(h429).request("GET", "/v2/x"))
+    assert len(n) == 5
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
+@pytest.mark.parametrize("resp", [
+    httpx.Response(302, headers={"Location": "/v2/y"}),
+    httpx.Response(200, content=b""),
+    httpx.Response(200, content=b"<html>ok</html>"),
+])
+def test_unclear_change_outcome_is_not_success(method, resp):
+    calls = []
+
+    def h(req):
+        calls.append(req.url.path)
+        return resp
+
+    with pytest.raises(GeneratedApiError) as e:
+        _run(_client(h).request(method, "/v2/x", json_body={}))
+    assert e.value.refused is False and calls == ["/v2/x"]
+
+
+def test_change_timeout_is_not_retried():
+    calls = []
+
+    def h(req):
+        calls.append(1)
+        raise httpx.ReadTimeout("t", request=req)
+
+    with pytest.raises(httpx.ReadTimeout):
+        _run(_client(h).request("DELETE", "/v2/x"))
+    assert len(calls) == 1
+
+
+def test_204_change_is_success():
+    assert _run(_client(lambda r: httpx.Response(204)).request("DELETE", "/v2/x")) is None
 
 
 def test_204_and_text_bodies():
@@ -106,8 +146,7 @@ def test_generated_tools_not_registered_without_grant_gate():
     names = _names(build_mcp())
     assert not any(o["name"] in names for o in OPS)
     names2 = _names(build_mcp(check_grant=lambda n: False))
-    served = {o["name"] for o in OPS if o["cls"] == "read"}  # only ordinary reads are registered (SERVED)
-    assert served <= names2 and not ({o["name"] for o in OPS} - served) & names2
+    assert {o["name"] for o in OPS} <= names2  # all four classes are registered (SERVED)
 
 
 def test_api_token_header_is_optional_and_exposed_to_generated_client():

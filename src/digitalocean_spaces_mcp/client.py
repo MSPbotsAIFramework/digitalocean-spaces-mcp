@@ -33,7 +33,7 @@ def endpoint_for(region: str) -> str:
     return f"https://{region}.digitaloceanspaces.com"
 
 
-def build_s3_client(creds: SpacesCredentials, region: str | None = None):
+def build_s3_client(creds: SpacesCredentials, region: str | None = None, *, write: bool = False):
     """A fresh S3 client for this one call.
 
     A DigitalOcean Spaces access/secret key pair is valid across every Spaces
@@ -59,7 +59,7 @@ def build_s3_client(creds: SpacesCredentials, region: str | None = None):
         # custom endpoint_url, which Spaces does not accept.
         signature_version="s3v4",
     )
-    return boto3.client(
+    client = boto3.client(
         "s3",
         endpoint_url=endpoint_for(effective_region),
         region_name=effective_region,
@@ -67,6 +67,10 @@ def build_s3_client(creds: SpacesCredentials, region: str | None = None):
         aws_secret_access_key=creds.secret_key,
         config=config,
     )
+    if write:
+        # A change is sent once: stop botocore's region redirector from re-sending it elsewhere.
+        client.meta.events.register_first("needs-retry.s3", lambda **_kw: False)
+    return client
 
 
 def map_client_error(exc: ClientError, *, bucket_name: str | None = None) -> SpacesError:
@@ -94,6 +98,33 @@ def map_client_error(exc: ClientError, *, bucket_name: str | None = None) -> Spa
     return SpacesError("upstream_error", message)
 
 
+UNKNOWN_MESSAGE = (
+    "Result unknown: the change may already have been carried out. "
+    "Check in Spaces first; do not run it again before that."
+)
+NOT_RUN_MESSAGE = (
+    "Not carried out: Spaces is rate limiting (HTTP 429/SlowDown). Nothing was changed. "
+    "Wait a moment, then it can be sent again."
+)
+
+
+def map_write_error(exc: ClientError, *, bucket_name: str | None = None) -> SpacesError:
+    """A change is never repeated: 429 = not run (retryable), other 4xx = refused with the vendor's reason, the rest = unknown."""
+    status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    code = exc.response.get("Error", {}).get("Code", "")
+    if code in _THROTTLE_CODES or status == 429:
+        err = SpacesError("rate_limited", NOT_RUN_MESSAGE)
+        err.retryable = True
+        return err
+    if status is not None and 400 <= status < 500 and status != 408:
+        err = map_client_error(exc, bucket_name=bucket_name)
+        err.retryable = False
+        return err
+    err = SpacesError("upstream_error", UNKNOWN_MESSAGE)
+    err.retryable = False
+    return err
+
+
 def _is_retryable(exc: ClientError) -> bool:
     status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
     code = exc.response.get("Error", {}).get("Code", "")
@@ -116,6 +147,7 @@ async def call_with_retry(
     *args: Any,
     bucket_name: str | None = None,
     max_retries: int | None = None,
+    write: bool = False,
     **kwargs: Any,
 ) -> T:
     """Run a sync boto3 call in a thread; retry throttling/5xx with backoff.
@@ -123,6 +155,15 @@ async def call_with_retry(
     Non-retryable errors (NoSuchBucket, AccessDenied, ...) are mapped and
     raised immediately. Raises SpacesError once the retry budget is spent.
     """
+    if write:  # sent exactly once; the client must come from build_s3_client(..., write=True)
+        try:
+            return await asyncio.to_thread(func, *args, **kwargs)
+        except ClientError as exc:
+            raise map_write_error(exc, bucket_name=bucket_name) from exc
+        except Exception as exc:  # timeout, disconnect, anything without a clear refusal
+            err = SpacesError("upstream_error", UNKNOWN_MESSAGE)
+            err.retryable = False
+            raise err from exc
     budget = settings.max_retries if max_retries is None else max_retries
     attempt = 0
     while True:

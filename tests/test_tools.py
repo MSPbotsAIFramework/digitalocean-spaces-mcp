@@ -46,7 +46,7 @@ def fake_client(monkeypatch):
     client = MagicMock()
     regions_used: list[str | None] = []
 
-    def _build_s3_client(creds, region=None):
+    def _build_s3_client(creds, region=None, write=False):
         regions_used.append(region)
         return client
 
@@ -420,3 +420,14 @@ async def test_bucket_filters(mcp, creds, fake_client):
                              created_through="2026-01-01")
     assert [r["name"] for r in result] == ["alpha"]
     fake_client.list_buckets.assert_called_once_with()
+
+
+async def test_hand_written_changes_report_unknown_outcome_once(mcp, creds, fake_client):
+    from botocore.exceptions import ClientError
+
+    fake_client.put_object.side_effect = ClientError(
+        {"Error": {"Code": "InternalError", "Message": "x"}, "ResponseMetadata": {"HTTPStatusCode": 500, "HTTPHeaders": {}}}, "PutObject")
+    result = await call_tool(mcp, "spaces_put_object", creds, bucket="b", region="ams3", key="k", content="hello")
+    assert result["error"]["retryable"] is False
+    assert "may already have been carried out" in result["error"]["message"]
+    assert fake_client.put_object.call_count == 1

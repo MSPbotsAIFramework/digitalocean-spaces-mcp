@@ -49,7 +49,7 @@ def build_mcp(check_grant=None) -> FastMCP:
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
     tools.register(mcp)
-    # Spec-generated DigitalOcean API v2 tools (CDN, Spaces keys): only ordinary reads are registered (SERVED), shipped switched off behind explicit.py; none unless a
+    # Spec-generated DigitalOcean API v2 tools (CDN, Spaces keys): all four classes are registered (SERVED), shipped switched off behind explicit.py; none unless a
     # check_grant callable is supplied (default off).
     from .tools_generated import generated
 

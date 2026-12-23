@@ -272,3 +272,25 @@ OPS = [{'name': 'spaces_cdn_list_endpoints',
            'desc': 'JSON object with fields: access_key, created_at, grants, name (* = required)',
            'ct': 'application/json'},
   'oid': 'spacesKey_patch'}]
+
+# ---- vendor hooks read by generated.py ----
+UNTESTED = True
+DROP_FIELDS = ("secret_key", "secret", "access_key_secret", "token")
+PAGING_PARAMS = (("per_page", "page"),)
+SECRET_TOOLS = {
+    "spaces_spaces_key_create": "Returns a password / secret in plain text: the new Spaces access key's secret_key is shown "
+                                "only in this answer and cannot be read again.",
+}
+EFFECTS = {
+    "spaces_cdn_create_endpoint": "Creates a CDN endpoint in front of a Space; delete it to undo.",
+    "spaces_cdn_update_endpoints": "Replaces the TTL, custom domain and certificate of the endpoint; the old values are not kept.",
+    "spaces_cdn_delete_endpoint": "Deletes the CDN endpoint; it cannot be restored, but a new one can be created.",
+    "spaces_cdn_purge_cache": "Purges cached files from the CDN edge; they are re-fetched from the Space on the next request. Cannot be undone.",
+    "spaces_spaces_key_list": "Returns key names, access key ids and bucket grants; secrets are never returned.",
+    "spaces_spaces_key_get": "Returns the key name, access key id and bucket grants; the secret is never returned.",
+    "spaces_spaces_key_create": "Creates a new access key with the given bucket grants; delete the key to undo.",
+    "spaces_spaces_key_delete": "Deletes the access key for good; anything using it stops working and it cannot be restored.",
+    "spaces_spaces_key_update": "Replaces the key's name and grants; the old grants are not kept.",
+    "spaces_spaces_key_patch": "Changes the key's name and/or grants; the previous values are not kept.",
+}
+KEEP_FIELDS = ("access_key",)  # the public key id, needed to read, change or delete a key
