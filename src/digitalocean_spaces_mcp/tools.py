@@ -119,8 +119,8 @@ def register(mcp) -> None:
     ) -> str:
         async def run() -> str:
             creds = _require_credentials()
-            client = build_s3_client(creds, region)
-            await call_with_retry(client.create_bucket, Bucket=name, ACL=acl, bucket_name=name)
+            client = build_s3_client(creds, region, write=True)
+            await call_with_retry(client.create_bucket, write=True, Bucket=name, ACL=acl, bucket_name=name)
             return dumps({"name": name, "region": region})
 
         return await _run(run)
@@ -136,8 +136,8 @@ def register(mcp) -> None:
     async def spaces_delete_bucket(name: str, region: str) -> str:
         async def run() -> str:
             creds = _require_credentials()
-            client = build_s3_client(creds, region)
-            await call_with_retry(client.delete_bucket, Bucket=name, bucket_name=name)
+            client = build_s3_client(creds, region, write=True)
+            await call_with_retry(client.delete_bucket, write=True, Bucket=name, bucket_name=name)
             return dumps({"deleted": True})
 
         return await _run(run)
@@ -270,12 +270,12 @@ def register(mcp) -> None:
                     "use spaces_create_presigned_url with method 'put' for larger writes.",
                 )
 
-            client = build_s3_client(creds, region)
+            client = build_s3_client(creds, region, write=True)
             kwargs: dict = {"Bucket": bucket, "Key": key, "Body": body, "ACL": acl}
             if content_type:
                 kwargs["ContentType"] = content_type
-            resp = await call_with_retry(client.put_object, bucket_name=bucket, **kwargs)
-            return dumps({"key": key, "etag": resp["ETag"].strip('"'), "size": len(body)})
+            resp = await call_with_retry(client.put_object, write=True, bucket_name=bucket, **kwargs)
+            return dumps({"key": key, "etag": (resp.get("ETag") or "").strip('"'), "size": len(body)})
 
         return await _run(run)
 
@@ -294,9 +294,10 @@ def register(mcp) -> None:
             if len(keys) > 1000:
                 raise SpacesError("invalid_argument", "keys must contain at most 1000 entries per call.")
             creds = _require_credentials()
-            client = build_s3_client(creds, region)
+            client = build_s3_client(creds, region, write=True)
             resp = await call_with_retry(
                 client.delete_objects,
+                write=True,
                 Bucket=bucket,
                 Delete={"Objects": [{"Key": k} for k in keys], "Quiet": False},
                 bucket_name=bucket,
@@ -327,7 +328,7 @@ def register(mcp) -> None:
     ) -> str:
         async def run() -> str:
             creds = _require_credentials()
-            client = build_s3_client(creds, region)
+            client = build_s3_client(creds, region, write=True)
             kwargs: dict = {
                 "Bucket": dest_bucket,
                 "Key": dest_key,
@@ -335,8 +336,8 @@ def register(mcp) -> None:
             }
             if acl:
                 kwargs["ACL"] = acl
-            resp = await call_with_retry(client.copy_object, bucket_name=dest_bucket, **kwargs)
-            etag = resp["CopyObjectResult"]["ETag"].strip('"')
+            resp = await call_with_retry(client.copy_object, write=True, bucket_name=dest_bucket, **kwargs)
+            etag = ((resp.get("CopyObjectResult") or {}).get("ETag") or "").strip('"')
             return dumps({"dest_bucket": dest_bucket, "dest_key": dest_key, "etag": etag})
 
         return await _run(run)

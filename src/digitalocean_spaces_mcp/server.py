@@ -17,7 +17,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
 from . import tools
-from .middleware import CredentialsMiddleware
+from .middleware import CredentialsMiddleware, current_credentials
 
 INSTRUCTIONS = (
     "DigitalOcean Spaces is S3-compatible object storage: buckets contain objects "
@@ -33,7 +33,15 @@ INSTRUCTIONS = (
 )
 
 
-def build_mcp() -> FastMCP:
+def generated_client_factory():
+    """Request-scoped client for the spec-generated API v2 tools; None without the optional API token header."""
+    from .generated_client import GeneratedClient
+
+    creds = current_credentials()
+    return GeneratedClient(creds.api_token) if creds is not None and creds.api_token else None
+
+
+def build_mcp(check_grant=None) -> FastMCP:
     mcp = FastMCP(
         name="digitalocean-spaces-mcp",
         instructions=INSTRUCTIONS,
@@ -41,6 +49,11 @@ def build_mcp() -> FastMCP:
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
     tools.register(mcp)
+    # Spec-generated DigitalOcean API v2 tools (CDN, Spaces keys): all four classes are registered (SERVED), shipped switched off behind explicit.py; none unless a
+    # check_grant callable is supplied (default off).
+    from .tools_generated import generated
+
+    generated.register(mcp, generated_client_factory, check_grant=check_grant)
     return mcp
 
 
@@ -49,8 +62,8 @@ async def health(_request: Request) -> JSONResponse:
     return JSONResponse({"status": "ok"})
 
 
-def build_app() -> Starlette:
-    mcp = build_mcp()
+def build_app(check_grant=None) -> Starlette:
+    mcp = build_mcp(check_grant)
     mcp_app = mcp.streamable_http_app()
 
     app = Starlette(
